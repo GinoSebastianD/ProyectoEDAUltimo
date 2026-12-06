@@ -44,4 +44,11 @@ g++ -std=c++11 -O2 -DUSEARCH_USE_NUMKONG=0 -I.. ../../cpp/prueba_taco.cpp -o pru
 prueba_taco.exe
 ```
 
-`cpp/main_taco.cpp` y `cpp/main_hnsw.cpp` son los programas de evaluación; comparten `cpp/comun.hpp`. TaCo está en `include/usearch/motor_taco.hpp` y `include/usearch/taco/`. Los encabezados HNSW originales están en `tmp/hnsw_original/usearch/` y son necesarios para compilar la comparación.
+## Ubicación del código
+
+- `include/usearch/motor_taco.hpp`: clase principal del motor TaCo.
+- `include/usearch/taco/`: módulos de construcción, transformación, agrupamiento, índice invertido y colisiones.
+- `cpp/main_taco.cpp`: programa principal para evaluar USearch + TaCo.
+- `cpp/main_hnsw.cpp`: programa principal para evaluar USearch + HNSW.
+- `cpp/comun.hpp`: lectura de datos, referencia exacta y métricas compartidas.
+- `tmp/hnsw_original/usearch/`: encabezados originales de HNSW necesarios para la comparación.
