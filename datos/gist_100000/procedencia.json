@@ -1,0 +1,30 @@
+{
+  "dataset": "GIST1M, subconjunto GIST-100k",
+  "origen_original": "http://corpus-texmex.irisa.fr/",
+  "espejo": "https://huggingface.co/datasets/maknee/gist1m",
+  "revision": "a82497d163022c768ca9288b1d83f9cd0c97640b",
+  "seleccion_base": "Primeros 100000 vectores en el orden del espejo; no es una muestra aleatoria del millon",
+  "cantidad": 100000,
+  "dimensiones": 960,
+  "formato": "fbin: uint32 cantidad, uint32 dimensiones, float32 por filas; little endian",
+  "consultas_ajuste": "Filas 0 a 99 del conjunto oficial de consultas",
+  "consultas_prueba": "Filas 100 a 199 del conjunto oficial de consultas; no usadas para elegir parametros",
+  "archivos": {
+    "consultas_ajuste_100.fbin": {
+      "bytes": 384008,
+      "sha256": "a038f600d8b65f0b808a52224d9765b4b136e859a63018e8a99c43724d7fe92f"
+    },
+    "consultas_prueba_100.fbin": {
+      "bytes": 384008,
+      "sha256": "3a4f923f33c9a7a4bc0f93980e09bf25df91e1da194c97ed3c24225308ff78ae"
+    },
+    "gist_base_100000.fbin": {
+      "bytes": 384000008,
+      "sha256": "bb8eab9f99a951ad51c5e1f2e8dcfd0fad80641905303de855676153ebbd45b4"
+    },
+    "gist_consultas_1000.fbin": {
+      "bytes": 3840008,
+      "sha256": "220465f0ab851de6890d87ab1dd5081f526da8d214aa7a3849e738e63cad6775"
+    }
+  }
+}

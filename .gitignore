@@ -101,3 +101,11 @@ csharp/packages
 *.out
 *.app
 
+
+/.vs/
+/.codex/
+/out/
+/tmp/*
+!/tmp/hnsw_original/
+*.hdf5
+/output/taco_gist/GIST-100k.zip

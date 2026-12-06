@@ -1,0 +1,1 @@
+{"dataset":"sift","n":1000000,"d":128,"indizado_s":77.2704287,"memoria_estimada_bytes":732117880,"M":16,"ef_construccion":128,"medidas":[{"alfa":0.5,"beta":0.4,"recall_1":1,"recall_10":1,"recall_50":1,"recall_50_minimo":1,"latencia_media_ms":102.499258,"latencia_p95_ms":135.3768,"consultas_por_segundo":9.756168186,"distancias_completas_media":330169.3}]}

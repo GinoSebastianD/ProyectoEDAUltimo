@@ -88,6 +88,8 @@
 #endif
 
 // STL includes
+#include <usearch/motor_taco.hpp>
+
 #include <algorithm> // `std::sort_heap`
 #include <atomic>    // `std::atomic`
 #include <bitset>    // `std::bitset`
@@ -2183,86 +2185,7 @@ template <typename key_at = default_key_t> struct member_ref_gt {
 template <typename key_at> inline std::size_t get_slot(member_ref_gt<key_at> const& m) noexcept { return m.slot; }
 template <typename key_at> inline key_at get_key(member_ref_gt<key_at> const& m) noexcept { return m.key; }
 
-/**
- *  @brief  Approximate Nearest Neighbors Search @b index-structure using the
- *          Hierarchical Navigable Small World @b (HNSW) graphs algorithm.
- *          If classical containers store @b Key->Value mappings, this one can
- *          be seen as a network of keys, accelerating approximate @b Value~>Key visited_members.
- *
- *  Unlike most implementations, this one is generic and can be used for any search,
- *  not just within equi-dimensional vectors. Examples range from Texts to similar Chess
- *  positions, Geo-Spatial Search, and even Graphs.
- *
- *  @tparam key_at
- *      The type of primary objects stored in the index.
- *      The values, to which those map, are not managed by the same index structure.
- *
- *  @tparam compressed_slot_at
- *      The smallest unsigned integer type to address indexed elements.
- *      It is used internally to maximize space-efficiency and is generally
- *      up-casted to @b `std::size_t` in public interfaces.
- *      Can be a built-in @b `uint32_t`, `uint64_t`, or our custom @b `uint40_t`.
- *      Which makes the most sense for 4B+ entry indexes.
- *
- *  @tparam dynamic_allocator_at
- *      Dynamic memory allocator for temporary buffers, visits indicators, and
- *      priority queues, needed during construction and traversals of graphs.
- *      The allocated buffers may be uninitialized.
- *
- *  @tparam tape_allocator_at
- *      Potentially different memory allocator for primary allocations of nodes and vectors.
- *      It would never `deallocate` separate entries, and would only free all the space at once.
- *      The allocated buffers may be uninitialized.
- *
- *  @section Features
- *
- *      - Thread-safe for concurrent construction, search, and updates.
- *      - Doesn't allocate new threads, and reuses the ones its called from.
- *      - Allows storing value externally, managing just the similarity index.
- *      - Joins.
 
- *  @section Usage
- *
- *  @subsection Exceptions
- *
- *  None of the methods throw exceptions in the "Release" compilation mode.
- *  It may only `throw` if your memory ::dynamic_allocator_at or ::metric_at isn't
- *  safe to copy.
- *
- *  @subsection Serialization
- *
- *  When serialized, doesn't include any additional metadata.
- *  It is just the multi-level proximity-graph. You may want to store metadata about
- *  the used metric and key types somewhere else.
- *
- *  @section Implementation Details
- *
- *  Like every HNSW implementation, USearch builds levels of "Proximity Graphs".
- *  Every added vector forms a node in one or more levels of the graph.
- *  Every node is present in the base level. Every following level contains a smaller
- *  fraction of nodes. During search, the operation starts with the smaller levels
- *  and zooms-in on every following iteration of larger graph traversals.
- *
- *  Just one memory allocation is performed regardless of the number of levels.
- *  The adjacency lists across all levels are concatenated into that single buffer.
- *  That buffer starts with a "head", that stores the metadata, such as the
- *  tallest "level" of the graph that it belongs to, the external "key", and the
- *  number of "dimensions" in the vector.
- *
- *  @section Metrics, Predicates and Callbacks
- *
- *
- *  @section Smart References and Iterators
- *
- *      -   `member_citerator_t` and `member_iterator_t` have only slots, no indirections.
- *
- *      -   `member_cref_t` and `member_ref_t` contains the `slot` and a reference
- *          to the key. So it passes through 1 level of visited_members in `nodes_`.
- *          Retrieving the key via `get_key` will cause fetching yet another cache line.
- *
- *      -   `member_gt` contains an already prefetched copy of the key.
- *
- */
 template <typename distance_at = default_distance_t,              //
           typename key_at = default_key_t,                        //
           typename compressed_slot_at = default_slot_t,           //
@@ -2486,10 +2409,6 @@ class index_gt {
      */
     struct usearch_align_m context_t {
         top_candidates_t top_candidates{};
-        top_candidates_t top_for_refine{};
-        next_candidates_t next_candidates{};
-        visits_hash_set_t visits{};
-        std::default_random_engine level_generator{};
         std::size_t iteration_cycles{};
         std::size_t computed_distances{};
         std::size_t computed_distances_in_refines{};
@@ -2540,6 +2459,40 @@ class index_gt {
     /// @brief  Number of "slots" already storing non-null nodes.
     mutable std::atomic<std::size_t> nodes_count_{};
 
+
+    mutable std::mutex mutex_taco_;
+    mutable motor_taco_t taco_;
+    mutable bool taco_preparado_ = false;
+    configuracion_taco_t configuracion_taco_;
+
+    template <typename metrica_t, typename valor_t>
+    static auto extraer_taco_(metrica_t const& metrica, valor_t const& valor,
+                              std::vector<double>& coordenadas, int)
+        -> decltype(metrica.coordenadas_taco(valor, coordenadas), void()) {
+        metrica.coordenadas_taco(valor, coordenadas);
+    }
+
+    template <typename metrica_t, typename valor_t>
+    static void extraer_taco_(metrica_t const&, valor_t const&, std::vector<double>&, long) {}
+
+    template <typename metrica_t>
+    auto preparar_taco_(metrica_t const& metrica, int) const -> decltype(metrica.dimensiones_taco(), bool()) {
+        if (!metrica.dimensiones_taco())
+            return false;
+        if (taco_preparado_)
+            return true;
+        std::vector<std::vector<double> > datos(size());
+        for (std::size_t posicion = 0; posicion < size(); ++posicion)
+            metrica.coordenadas_taco(citerator_at(static_cast<compressed_slot_t>(posicion)), datos[posicion]);
+        motor_taco_t nuevo;
+        nuevo.construir(datos, configuracion_taco_);
+        taco_ = std::move(nuevo);
+        taco_preparado_ = true;
+        return true;
+    }
+
+    template <typename metrica_t> bool preparar_taco_(metrica_t const&, long) const { return false; }
+
     index_config_t config_{};
     index_limits_t limits_{};
 
@@ -2581,6 +2534,36 @@ class index_gt {
     }
 
   public:
+
+    bool configurar_taco(configuracion_taco_t configuracion) {
+        
+        if (!configuracion.valida())
+            return false;
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        bool reconstruir = configuracion.subespacios != configuracion_taco_.subespacios ||
+                           configuracion.dimensiones_subespacio != configuracion_taco_.dimensiones_subespacio ||
+                           configuracion.centroides_por_mitad != configuracion_taco_.centroides_por_mitad ||
+                           configuracion.iteraciones != configuracion_taco_.iteraciones;
+        if (reconstruir)
+            taco_preparado_ = false;
+        else
+            taco_.configurar_busqueda(configuracion.proporcion_colisiones, configuracion.proporcion_candidatos);
+        configuracion_taco_ = configuracion;
+        return true;
+    }
+
+    configuracion_taco_t configuracion_taco() const { return configuracion_taco_; }
+
+    void invalidar_taco() {
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        taco_preparado_ = false;
+    }
+
+    template <typename metrica_t> bool entrenar_taco(metrica_t const& metrica) const {
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        return !size() || preparar_taco_(metrica, 0);
+    }
+
     std::size_t connectivity() const noexcept { return config_.connectivity; }
     std::size_t capacity() const noexcept { return nodes_capacity_; }
     std::size_t size() const noexcept { return nodes_count_; }
@@ -2619,7 +2602,11 @@ class index_gt {
     /**
      *  @brief  Clones the structure with the same hyper-parameters, but without contents.
      */
-    index_gt fork() noexcept { return index_gt{config_, dynamic_allocator_, tape_allocator_}; }
+    index_gt fork() noexcept {
+        index_gt nuevo{config_, dynamic_allocator_, tape_allocator_};
+        nuevo.configuracion_taco_ = configuracion_taco_;
+        return nuevo;
+    }
 
     ~index_gt() noexcept { reset(); }
 
@@ -2695,6 +2682,7 @@ class index_gt {
         other.nodes_count_ = nodes_count_.load();
         other.max_level_ = max_level_;
         other.entry_slot_ = entry_slot_;
+        other.configuracion_taco_ = configuracion_taco_;
 
         // This controls nothing for now :)
         (void)config;
@@ -2835,6 +2823,8 @@ class index_gt {
      *  Will keep the number of available threads/contexts the same as it was.
      */
     void clear() noexcept {
+        taco_ = motor_taco_t{};
+        taco_preparado_ = false;
         if (!has_reset<tape_allocator_t>()) {
             std::size_t n = nodes_count_;
             for (std::size_t i = 0; i != n; ++i)
@@ -2869,6 +2859,9 @@ class index_gt {
      *  @brief  Swaps the underlying memory buffers and thread contexts.
      */
     void swap(index_gt& other) noexcept {
+        std::swap(taco_, other.taco_);
+        std::swap(taco_preparado_, other.taco_preparado_);
+        std::swap(configuracion_taco_, other.configuracion_taco_);
         std::swap(config_, other.config_);
         std::swap(limits_, other.limits_);
         std::swap(dynamic_allocator_, other.dynamic_allocator_);
@@ -2918,9 +2911,6 @@ class index_gt {
         // Move the nodes info, and deallocate previous buffers.
         if (nodes_)
             std::memcpy(new_nodes.data(), nodes_.data(), sizeof(node_t) * size());
-        for (std::size_t i = 0; i != new_contexts.size(); ++i)
-            if (!new_contexts[i].top_for_refine.reserve(connectivity_max + 1))
-                return false;
 
         limits_ = limits;
         nodes_capacity_ = limits.members;
@@ -3172,119 +3162,33 @@ class index_gt {
      *  @param[in] config Configuration options for this specific operation.
      *  @param[in] callback On-success callback, executed while the `member_ref_t` is still under lock.
      */
-    template <                                   //
-        typename value_at,                       //
-        typename metric_at,                      //
-        typename callback_at = dummy_callback_t, //
-        typename prefetch_at = dummy_prefetch_t  //
-        >
-    add_result_t add(                                           //
-        vector_key_t key, value_at&& value, metric_at&& metric, //
-        index_update_config_t config = {},                      //
-        callback_at&& callback = callback_at{},                 //
-        prefetch_at&& prefetch = prefetch_at{}) usearch_noexcept_m {
-
-        // Zero expansion is meaningless, fall back to default
-        if (!config.expansion)
-            config.expansion = default_expansion_add();
-
-        add_result_t result;
+    template <typename valor_t, typename metrica_t, typename respuesta_t = dummy_callback_t,
+              typename precarga_t = dummy_prefetch_t>
+    add_result_t add(vector_key_t clave, valor_t&& valor, metrica_t&& metrica,
+                     index_update_config_t configuracion = {}, respuesta_t&& respuesta = respuesta_t{},
+                     precarga_t&& precarga = precarga_t{}) usearch_noexcept_m {
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        add_result_t resultado;
         if (is_immutable())
-            return result.failed("Can't add to an immutable index");
-
-        // Make sure we have enough local memory to perform this request
-        context_t* context_ptr = context_or_null_(config.thread);
-        if (!context_ptr)
-            return result.failed("Reserve capacity ahead of insertions!");
-        context_t& context = *context_ptr;
-        top_candidates_t& top = context.top_candidates;
-        next_candidates_t& next = context.next_candidates;
-        top.clear();
-        next.clear();
-
-        // The top list needs one more slot than the connectivity of the base level
-        // for the heuristic, that tries to squeeze one more element into saturated list.
-        std::size_t connectivity_max = (std::max)(config_.connectivity_base, config_.connectivity);
-        std::size_t top_limit = (std::max)(connectivity_max + 1, config.expansion);
-        if (!top.reserve(top_limit))
-            return result.failed("Out of memory!");
-        if (!next.reserve(config.expansion))
-            return result.failed("Out of memory!");
-
-        // Determining how much memory to allocate for the node depends on the target level
-        std::unique_lock<std::mutex> new_level_lock(global_mutex_);
-        level_t max_level_copy = max_level_;                                             // Copy under lock
-        compressed_slot_t entry_slot_copy = static_cast<compressed_slot_t>(entry_slot_); // Copy under lock
-        level_t new_target_level = choose_random_level_(context.level_generator);
-
-        // Make sure we are not overflowing
-        std::size_t capacity = nodes_capacity_.load();
-        std::size_t old_size = nodes_count_.fetch_add(1);
-        if (old_size >= capacity) {
-            nodes_count_.fetch_sub(1);
-            return result.failed("Reserve capacity ahead of insertions!");
-        }
-
-        // Allocate the neighbors
-        node_t new_node = node_make_(key, new_target_level);
-        if (!new_node) {
-            nodes_count_.fetch_sub(1);
-            return result.failed("Out of memory!");
-        }
-        if (new_target_level <= max_level_copy)
-            new_level_lock.unlock();
-
-        nodes_[old_size] = new_node;
-        result.new_size = old_size + 1;
-        compressed_slot_t new_slot = result.slot = static_cast<compressed_slot_t>(old_size);
-        callback(at(result.slot));
-
-        // Do nothing for the first element
-        if (!old_size) {
-            entry_slot_ = result.slot;
-            max_level_ = new_target_level;
-            return result;
-        }
-
-        // Pull stats
-        result.computed_distances = context.computed_distances;
-        result.computed_distances_in_refines = context.computed_distances_in_refines;
-        result.computed_distances_in_reverse_refines = context.computed_distances_in_reverse_refines;
-        result.visited_members = context.iteration_cycles;
-
-        // Go down the level, tracking only the closest match
-        compressed_slot_t closest_slot = search_for_one_( //
-            value, metric, prefetch,                      //
-            entry_slot_copy, max_level_copy, new_target_level, context);
-
-        // From `new_target_level` down - perform proper extensive search
-        for (level_t level = (std::min)(new_target_level, max_level_copy); level >= 0; --level) {
-            // TODO: Handle out of memory conditions
-            search_to_insert_(value, metric, prefetch, closest_slot, level, config.expansion, context);
-            candidates_view_t closest_view;
-            {
-                node_lock_t new_lock = node_lock_(new_slot);
-                neighbors_(new_node, level).clear();
-                closest_view = form_links_to_closest_(metric, new_slot, level, context);
-                closest_slot = closest_view[0].slot;
-            }
-            form_reverse_links_(metric, new_slot, closest_view, value, level, context);
-        }
-
-        // Normalize stats
-        result.computed_distances = context.computed_distances - result.computed_distances;
-        result.computed_distances_in_refines =
-            context.computed_distances_in_refines - result.computed_distances_in_refines;
-        result.computed_distances_in_reverse_refines =
-            context.computed_distances_in_reverse_refines - result.computed_distances_in_reverse_refines;
-        result.visited_members = context.iteration_cycles - result.visited_members;
-
-        // Updating the entry point if needed
-        if (new_target_level > max_level_copy) {
-            entry_slot_ = new_slot;
-            max_level_ = new_target_level;
-        }
-        return result;
+            return resultado.failed("El indice es de solo lectura");
+        if (!context_or_null_(configuracion.thread) || size() >= capacity())
+            return resultado.failed("Reserve capacidad antes de insertar");
+        std::size_t posicion = size();
+        node_t nodo = node_make_(clave, 0);
+        if (!nodo)
+            return resultado.failed("Memoria insuficiente");
+        nodes_[posicion] = nodo;
+        resultado.slot = static_cast<compressed_slot_t>(posicion);
+        respuesta(at(resultado.slot));
+        nodes_count_ = posicion + 1;
+        resultado.new_size = posicion + 1;
+        max_level_ = 0;
+        entry_slot_ = 0;
+        taco_preparado_ = false;
+        (void)valor;
+        (void)metrica;
+        (void)precarga;
+        return resultado;
     }
 
     /**
@@ -3310,104 +3214,26 @@ class index_gt {
      *  @param[in] config Configuration options for this specific operation.
      *  @param[in] callback On-success callback, executed while the `member_ref_t` is still under lock.
      */
-    template <                                   //
-        typename value_at,                       //
-        typename metric_at,                      //
-        typename callback_at = dummy_callback_t, //
-        typename prefetch_at = dummy_prefetch_t  //
-        >
-    add_result_t update(                        //
-        member_iterator_t iterator,             //
-        vector_key_t key,                       //
-        value_at&& value,                       //
-        metric_at&& metric,                     //
-        index_update_config_t config = {},      //
-        callback_at&& callback = callback_at{}, //
-        prefetch_at&& prefetch = prefetch_at{}) usearch_noexcept_m {
-
-        // Someone is gonna fuzz this, so let's make sure we cover the basics
-        if (!config.expansion)
-            config.expansion = default_expansion_add();
-
-        usearch_assert_m(!is_immutable(), "Can't add to an immutable index");
-        add_result_t result;
-        compressed_slot_t updated_slot = iterator.slot_;
-
-        // Make sure we have enough local memory to perform this request
-        context_t* context_ptr = context_or_null_(config.thread);
-        if (!context_ptr)
-            return result.failed("Reserve capacity ahead of updates!");
-        context_t& context = *context_ptr;
-        top_candidates_t& top = context.top_candidates;
-        next_candidates_t& next = context.next_candidates;
-        top.clear();
-        next.clear();
-
-        // The top list needs one more slot than the connectivity of the base level
-        // for the heuristic, that tries to squeeze one more element into saturated list.
-        std::size_t connectivity_max = (std::max)(config_.connectivity_base, config_.connectivity);
-        std::size_t top_limit = (std::max)(connectivity_max + 1, config.expansion);
-        if (!top.reserve(top_limit))
-            return result.failed("Out of memory!");
-        if (!next.reserve(config.expansion))
-            return result.failed("Out of memory!");
-
-        node_t updated_node = node_at_(updated_slot);
-        level_t updated_node_level = updated_node.level();
-
-        // Copy entry coordinates under locks
-        level_t max_level_copy;
-        compressed_slot_t entry_slot_copy;
-        {
-            std::unique_lock<std::mutex> new_level_lock(global_mutex_);
-            max_level_copy = max_level_;                                   // Copy under lock
-            entry_slot_copy = static_cast<compressed_slot_t>(entry_slot_); // Copy under lock
-        }
-
-        // Pull stats
-        result.computed_distances = context.computed_distances;
-        result.visited_members = context.iteration_cycles;
-
-        // Go down the level, tracking only the closest match;
-        // It may even be equal to the `updated_slot`
-        compressed_slot_t closest_slot =
-            // If we are updating the entry node itself, it won't contain any neighbors,
-            // so we should traverse a level down to find the closest match.
-            updated_node_level == max_level_copy //
-                ? entry_slot_copy
-                : search_for_one_(             //
-                      value, metric, prefetch, //
-                      entry_slot_copy, max_level_copy, updated_node_level, context);
-
-        // From `updated_node_level` down - perform proper extensive search
-        for (level_t level = (std::min)(updated_node_level, max_level_copy); level >= 0; --level) {
-            if (!search_to_update_(value, metric, prefetch, closest_slot, updated_slot, level, config.expansion,
-                                   context))
-                return result.failed("Out of memory!");
-
-            candidates_view_t closest_view;
-            {
-                node_lock_t updated_lock = node_lock_(updated_slot);
-                // TODO: Go through existing neighbors removing reverse links
-                // for (compressed_slot_t slot : neighbors_(updated_node, level))
-                //     remove_link_(slot, updated_slot, level);
-                neighbors_(updated_node, level).clear();
-                closest_view = form_links_to_closest_(metric, updated_slot, level, context);
-                if (closest_view.size())
-                    closest_slot = closest_view[0].slot;
-            }
-            form_reverse_links_(metric, updated_slot, closest_view, value, level, context);
-        }
-        if (static_cast<vector_key_t>(updated_node.key()) != key)
-            updated_node.key(key);
-
-        // Normalize stats
-        result.computed_distances = context.computed_distances - result.computed_distances;
-        result.visited_members = context.iteration_cycles - result.visited_members;
-        result.slot = updated_slot;
-
-        callback(at(updated_slot));
-        return result;
+    template <typename valor_t, typename metrica_t, typename respuesta_t = dummy_callback_t,
+              typename precarga_t = dummy_prefetch_t>
+    add_result_t update(member_iterator_t iterador, vector_key_t clave, valor_t&& valor, metrica_t&& metrica,
+                        index_update_config_t configuracion = {}, respuesta_t&& respuesta = respuesta_t{},
+                        precarga_t&& precarga = precarga_t{}) usearch_noexcept_m {
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        add_result_t resultado;
+        if (is_immutable())
+            return resultado.failed("El indice es de solo lectura");
+        if (!context_or_null_(configuracion.thread) || static_cast<std::size_t>(iterador.slot_) >= size())
+            return resultado.failed("Posicion o contexto invalidos");
+        resultado.slot = iterador.slot_;
+        node_at_(resultado.slot).key(clave);
+        respuesta(at(resultado.slot));
+        resultado.new_size = size();
+        taco_preparado_ = false;
+        (void)valor;
+        (void)metrica;
+        (void)precarga;
+        return resultado;
     }
 
     /**
@@ -3419,71 +3245,67 @@ class index_gt {
      *  @param[in] predicate Optional filtering predicate for `member_cref_t`.
      *  @return Smart object referencing temporary memory. Valid until next `search()`, `add()`, or `cluster()`.
      */
-    template <                                     //
-        typename value_at,                         //
-        typename metric_at,                        //
-        typename predicate_at = dummy_predicate_t, //
-        typename prefetch_at = dummy_prefetch_t    //
-        >
-    search_result_t search(                        //
-        value_at&& query,                          //
-        std::size_t wanted,                        //
-        metric_at&& metric,                        //
-        index_search_config_t config = {},         //
-        predicate_at&& predicate = predicate_at{}, //
-        prefetch_at&& prefetch = prefetch_at{}) const usearch_noexcept_m {
-
-        // Someone is gonna fuzz this, so let's make sure we cover the basics
-        if (!wanted)
+    template <typename valor_t, typename metrica_t, typename filtro_t = dummy_predicate_t,
+              typename precarga_t = dummy_prefetch_t>
+    search_result_t search(valor_t&& consulta, std::size_t solicitados, metrica_t&& metrica,
+                           index_search_config_t configuracion = {}, filtro_t&& filtro = filtro_t{},
+                           precarga_t&& precarga = precarga_t{}) const usearch_noexcept_m {
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        if (!solicitados)
             return search_result_t{};
-
-        // Expansion factor set to zero is equivalent to the default value
-        if (!config.expansion)
-            config.expansion = default_expansion_search();
-
-        // Using references is cleaner, but would result in UBSan false positives
-        context_t* context_ptr = contexts_.data() ? contexts_.data() + config.thread : nullptr;
-        top_candidates_t* top_ptr = context_ptr ? &context_ptr->top_candidates : nullptr;
-        search_result_t result{*this, top_ptr};
-        if (!nodes_count_.load(std::memory_order_relaxed))
-            return result;
-
-        usearch_assert_m(contexts_.size() > config.thread, "Thread index out of bounds");
-        context_t& context = *context_ptr;
-        top_candidates_t& top = *top_ptr;
-        // Go down the level, tracking only the closest match
-        result.computed_distances = context.computed_distances;
-        result.visited_members = context.iteration_cycles;
-
-        if (config.exact) {
-            if (!top.reserve(wanted))
-                return result.failed("Out of memory!");
-            search_exact_(query, metric, predicate, wanted, context);
-        } else {
-            next_candidates_t& next = context.next_candidates;
-            std::size_t expansion = (std::max)(config.expansion, wanted);
-            usearch_assert_m(expansion > 0, "Expansion factor can't be a zero!");
-            if (!next.reserve(expansion))
-                return result.failed("Out of memory!");
-            if (!top.reserve(expansion))
-                return result.failed("Out of memory!");
-
-            compressed_slot_t closest_slot = search_for_one_(
-                query, metric, prefetch, static_cast<compressed_slot_t>(entry_slot_), max_level_, 0, context);
-
-            // For bottom layer we need a more optimized procedure
-            if (!search_to_find_in_base_(query, metric, predicate, prefetch, closest_slot, expansion, context))
-                return result.failed("Out of memory!");
+        context_t* contexto = configuracion.thread < contexts_.size() ? contexts_.data() + configuracion.thread : nullptr;
+        search_result_t resultado{*this, contexto ? &contexto->top_candidates : nullptr};
+        if (contexto)
+            contexto->top_candidates.clear();
+        if (!size())
+            return resultado;
+        if (!contexto)
+            return resultado.failed("Reserve un contexto de busqueda valido");
+        solicitados = (std::min)(solicitados, size());
+        if (!contexto->top_candidates.reserve(solicitados))
+            return resultado.failed("Memoria insuficiente");
+        try {
+            std::vector<std::size_t> colisiones;
+            std::size_t umbral = 0;
+            if (!configuracion.exact && preparar_taco_(metrica, 0)) {
+                std::vector<double> coordenadas;
+                extraer_taco_(metrica, consulta, coordenadas, 0);
+                colisiones = taco_.contar_colisiones(coordenadas);
+                umbral = taco_.umbral(colisiones);
+            }
+            std::vector<unsigned char> permitidos(size(), 0);
+            std::vector<std::size_t> cantidades(taco_.numero_subespacios() + 1, 0);
+            std::size_t disponibles = 0;
+            for (std::size_t posicion = 0; posicion < size(); ++posicion) {
+                bool permitido = filtro(at(static_cast<compressed_slot_t>(posicion)));
+                permitidos[posicion] = permitido;
+                if (permitido) {
+                    std::size_t nivel = colisiones.empty() ? 0 : colisiones[posicion];
+                    ++cantidades[nivel];
+                    if (nivel >= umbral)
+                        ++disponibles;
+                }
+            }
+            while (umbral && disponibles < solicitados)
+                disponibles += cantidades[--umbral];
+            for (std::size_t posicion = 0; posicion < size(); ++posicion) {
+                if (!permitidos[posicion] || (!colisiones.empty() && colisiones[posicion] < umbral))
+                    continue;
+                compressed_slot_t ubicacion = static_cast<compressed_slot_t>(posicion);
+                distance_t distancia = contexto->measure(consulta, citerator_at(ubicacion), metrica);
+                contexto->top_candidates.insert(candidate_t{distancia, ubicacion}, solicitados);
+                ++resultado.computed_distances;
+                ++resultado.visited_members;
+            }
+        } catch (std::bad_alloc const&) {
+            return resultado.failed("Memoria insuficiente para TACO");
+        } catch (std::exception const&) {
+            return resultado.failed("TACO no pudo procesar los datos; revise dimensiones, valores y configuracion");
         }
-
-        top.sort_ascending();
-        top.shrink(wanted);
-
-        // Normalize stats
-        result.computed_distances = context.computed_distances - result.computed_distances;
-        result.visited_members = context.iteration_cycles - result.visited_members;
-        result.count = top.size();
-        return result;
+        contexto->top_candidates.sort_ascending();
+        resultado.count = contexto->top_candidates.size();
+        (void)precarga;
+        return resultado;
     }
 
     /**
@@ -3495,48 +3317,26 @@ class index_gt {
      *  @param[in] predicate Optional filtering predicate for `member_cref_t`.
      *  @return Smart object referencing temporary memory. Valid until next `search()`, `add()`, or `cluster()`.
      */
-    template <                                     //
-        typename value_at,                         //
-        typename metric_at,                        //
-        typename predicate_at = dummy_predicate_t, //
-        typename prefetch_at = dummy_prefetch_t    //
-        >
-    cluster_result_t cluster(                      //
-        value_at&& query,                          //
-        std::size_t level,                         //
-        metric_at&& metric,                        //
-        index_cluster_config_t config = {},        //
-        predicate_at&& predicate = predicate_at{}, //
-        prefetch_at&& prefetch = prefetch_at{}) const noexcept {
-
-        if (!config.expansion)
-            config.expansion = default_expansion_search();
-
-        context_t& context = contexts_[config.thread];
-        cluster_result_t result;
-        if (!nodes_count_)
-            return result.failed("No clusters to identify");
-
-        // Go down the level, tracking only the closest match
-        result.computed_distances = context.computed_distances;
-        result.visited_members = context.iteration_cycles;
-
-        next_candidates_t& next = context.next_candidates;
-        std::size_t expansion = config.expansion;
-        if (!next.reserve(expansion))
-            return result.failed("Out of memory!");
-
-        result.cluster.member =
-            at(search_for_one_(query, metric, prefetch, static_cast<compressed_slot_t>(entry_slot_), max_level_,
-                               static_cast<level_t>(level <= 0 ? 0 : level - 1), context));
-        result.cluster.distance = context.measure(query, result.cluster.member, metric);
-
-        // Normalize stats
-        result.computed_distances = context.computed_distances - result.computed_distances;
-        result.visited_members = context.iteration_cycles - result.visited_members;
-
-        (void)predicate;
-        return result;
+    template <typename valor_t, typename metrica_t, typename filtro_t = dummy_predicate_t,
+              typename precarga_t = dummy_prefetch_t>
+    cluster_result_t cluster(valor_t&& consulta, std::size_t nivel, metrica_t&& metrica,
+                             index_cluster_config_t configuracion = {}, filtro_t&& filtro = filtro_t{},
+                             precarga_t&& precarga = precarga_t{}) const noexcept {
+        cluster_result_t resultado;
+        if (nivel > 0)
+            return resultado.failed("TACO no tiene niveles de grafo HNSW");
+        index_search_config_t opciones;
+        opciones.thread = configuracion.thread;
+        opciones.expansion = configuracion.expansion;
+        auto encontrados = search(consulta, 1, metrica, opciones, filtro, precarga);
+        if (!encontrados)
+            return resultado.failed(std::move(encontrados.error));
+        if (!encontrados.size())
+            return resultado.failed("No hay candidatos permitidos");
+        resultado.cluster = encontrados[0];
+        resultado.computed_distances = encontrados.computed_distances;
+        resultado.visited_members = encontrados.visited_members;
+        return resultado;
     }
 
 #if defined(USEARCH_USE_PRAGMA_REGION)
@@ -3560,7 +3360,7 @@ class index_gt {
 
         for (std::size_t i = 0; i != size(); ++i) {
             node_t node = node_at_(i);
-            std::size_t max_edges = node.level() * config_.connectivity + config_.connectivity_base;
+            std::size_t max_edges = 0;
             std::size_t edges = 0;
             for (level_t level = 0; level <= node.level(); ++level)
                 edges += neighbors_(node, level).size();
@@ -3582,7 +3382,7 @@ class index_gt {
     stats_t stats(std::size_t level) const noexcept {
         stats_t result{};
         std::size_t neighbors_bytes = !level ? pre_.neighbors_base_bytes : pre_.neighbors_bytes;
-        std::size_t max_edges_per_node = !level ? config_.connectivity_base : config_.connectivity;
+        std::size_t max_edges_per_node = 0;
 
         for (std::size_t i = 0; i != size(); ++i) {
             node_t node = node_at_(i);
@@ -3624,9 +3424,9 @@ class index_gt {
         }
 
         // The `max_edges` parameter can be inferred from `nodes`
-        stats_per_level[0].max_edges = stats_per_level[0].nodes * config_.connectivity_base;
+        stats_per_level[0].max_edges = 0;
         for (std::size_t l = 1; l <= max_level; ++l)
-            stats_per_level[l].max_edges = stats_per_level[l].nodes * config_.connectivity;
+            stats_per_level[l].max_edges = 0;
 
         // Aggregate stats across levels
         stats_t result{};
@@ -3658,6 +3458,7 @@ class index_gt {
 
         // Temporary data-structures, proportional to the number of threads:
         total += limits_.threads() * sizeof(context_t) + allocator_entry_bytes * 3;
+        total += taco_.memoria();
         return total;
     }
 
@@ -3682,7 +3483,7 @@ class index_gt {
         std::size_t neighbors_length = 0;
         for (std::size_t i = 0; i != size(); ++i)
             neighbors_length += node_bytes_(node_at_(i).level()) + sizeof(level_t);
-        return sizeof(index_serialized_header_t) + neighbors_length;
+        return sizeof(cabecera_taco_t) + sizeof(index_serialized_header_t) + neighbors_length;
     }
 
     /**
@@ -3694,6 +3495,9 @@ class index_gt {
         serialization_result_t result;
 
         // Export some basic metadata
+        cabecera_taco_t cabecera(configuracion_taco_);
+        if (!output(&cabecera, sizeof(cabecera)))
+            return result.failed("No se pudo guardar la cabecera TACO");
         index_serialized_header_t header;
         header.size = nodes_count_;
         header.connectivity = config_.connectivity;
@@ -3749,9 +3553,16 @@ class index_gt {
         reset();
 
         // Pull basic metadata
+        cabecera_taco_t cabecera;
+        if (!input(&cabecera, sizeof(cabecera)) || !cabecera.valida())
+            return result.failed("El archivo no es un indice TACO valido; vuelva a insertar los vectores");
+        configuracion_taco_ = cabecera.configuracion();
         index_serialized_header_t header;
         if (!input(&header, sizeof(header)))
             return result.failed("Failed to pull the header from the stream");
+
+        if (header.size && (header.max_level != 0 || header.entry_slot != 0))
+            return result.failed("Cabecera TACO incompatible");
 
         // We are loading an empty index, no more work to do
         if (!header.size) {
@@ -3772,6 +3583,10 @@ class index_gt {
             return result.failed("Index is too large");
         if (!input(levels, levels_bytes.value))
             return result.failed("Failed to pull nodes levels from the stream");
+
+        for (std::size_t posicion = 0; posicion < header_size.value; ++posicion)
+            if (levels[posicion] != 0)
+                return result.failed("TACO no admite niveles de grafo");
 
         // Submit metadata
         config_.connectivity = header.connectivity;
@@ -3939,11 +3754,21 @@ class index_gt {
             return result;
 
         // Pull basic metadata
+        cabecera_taco_t cabecera;
+        if (offset > file.size() || file.size() - offset < sizeof(cabecera))
+            return result.failed("Falta la cabecera TACO");
+        std::memcpy(&cabecera, file.data() + offset, sizeof(cabecera));
+        if (!cabecera.valida())
+            return result.failed("El archivo no es un indice TACO valido");
+        configuracion_taco_ = cabecera.configuracion();
+        offset += sizeof(cabecera);
         index_serialized_header_t header;
         if (file.size() - offset < sizeof(header))
             return result.failed("File is corrupted and lacks a header");
         std::memcpy(&header, file.data() + offset, sizeof(header));
 
+        if (header.size && (header.max_level != 0 || header.entry_slot != 0))
+            return result.failed("Cabecera TACO incompatible");
         if (!header.size) {
             reset();
             return result;
@@ -3978,6 +3803,9 @@ class index_gt {
             reset();
             return result.failed("File is corrupted and can't fit the node levels");
         }
+        for (std::size_t posicion = 0; posicion < header_size.value; ++posicion)
+            if (levels[posicion] != 0)
+                return result.failed("TACO no admite niveles de grafo");
         offsets[0u] = first_offset.value;
         for (std::size_t i = 1; i < header_size.value; ++i) {
             checked_size_result_t next_offset = checked_add(offsets[i - 1], node_bytes_(levels[i - 1]));
@@ -4022,112 +3850,24 @@ class index_gt {
 #pragma endregion
 #endif
 
-    /**
-     *  @brief  Performs compaction on the whole HNSW index, purging some entries
-     *          and links to them, while also generating a more efficient mapping,
-     *          putting the more frequently used entries closer together.
-     *
-     *  @param[in] values A []-subscriptable object, providing access to the values.
-     *  @param[in] metric Callable object measuring distance between any ::values and present objects.
-     *  @param[in] slot_transition Callable object to inform changes in slot assignments.
-     *  @param[in] executor Thread-pool to execute the job in parallel.
-     *  @param[in] progress Callback to report the execution progress.
-     *  @param[in] prefetch Callable object to prefetch data into the cache.
-     */
-    template <typename values_at, typename metric_at,                   //
-              typename slot_transition_at = dummy_key_to_key_mapping_t, //
-              typename executor_at = dummy_executor_t,                  //
-              typename progress_at = dummy_progress_t,                  //
-              typename prefetch_at = dummy_prefetch_t>
-    void compact(                             //
-        values_at&& values,                   //
-        metric_at&& metric,                   //
-        slot_transition_at&& slot_transition, //
 
-        executor_at&& executor = executor_at{}, //
-        progress_at&& progress = progress_at{}, //
-        prefetch_at&& prefetch = prefetch_at{}) noexcept {
-
-        // Export all the keys, slots, and levels.
-        // Partition them with the predicate.
-        // Sort the allowed entries in descending order of their level.
-        // Create a new array mapping old slots to the new ones (INT_MAX for deleted items).
-        struct slot_level_t {
-            compressed_slot_t old_slot;
-            compressed_slot_t cluster;
-            level_t level;
-        };
-        using slot_level_allocator_t = typename dynamic_allocator_traits_t::template rebind_alloc<slot_level_t>;
-        buffer_gt<slot_level_t, slot_level_allocator_t> slots_and_levels(size());
-
-        // Progress status
-        std::atomic<bool> do_tasks{true};
-        std::atomic<std::size_t> processed{0};
-        checked_size_result_t total = checked_mul(std::size_t{3}, slots_and_levels.size());
-        if (!total)
-            return;
-
-        // For every bottom level node, determine its parent cluster
-        executor.dynamic(slots_and_levels.size(), [&](std::size_t thread_idx, std::size_t old_slot_as_uint) {
-            context_t& context = contexts_[thread_idx];
-            compressed_slot_t old_slot = static_cast<compressed_slot_t>(old_slot_as_uint);
-            compressed_slot_t cluster = search_for_one_( //
-                values[citerator_at(old_slot)],          //
-                metric, prefetch,                        //
-                static_cast<compressed_slot_t>(entry_slot_), max_level_, 0, context);
-            slots_and_levels[old_slot] = {old_slot, cluster, node_at_(old_slot).level()};
-            ++processed;
-            if (thread_idx == 0)
-                do_tasks = progress(processed.load(), total.value);
-            return do_tasks.load();
-        });
-        if (!do_tasks.load())
-            return;
-
-        // Where the actual permutation happens:
-        std::sort(slots_and_levels.begin(), slots_and_levels.end(), [](slot_level_t const& a, slot_level_t const& b) {
-            return a.level == b.level ? a.cluster < b.cluster : a.level > b.level;
-        });
-
-        using size_allocator_t = typename dynamic_allocator_traits_t::template rebind_alloc<std::size_t>;
-        buffer_gt<std::size_t, size_allocator_t> old_slot_to_new(slots_and_levels.size());
-        for (std::size_t new_slot = 0; new_slot != slots_and_levels.size(); ++new_slot)
-            old_slot_to_new[slots_and_levels[new_slot].old_slot] = new_slot;
-
-        // Erase all the incoming links
-        buffer_gt<node_t, nodes_allocator_t> reordered_nodes(slots_and_levels.size());
-        tape_allocator_t reordered_tape;
-
-        for (std::size_t new_slot = 0; new_slot != slots_and_levels.size(); ++new_slot) {
-            std::size_t old_slot = slots_and_levels[new_slot].old_slot;
-            node_t old_node = node_at_(old_slot);
-
-            std::size_t node_bytes = node_bytes_(old_node.level());
-            byte_t* new_data = (byte_t*)reordered_tape.allocate(node_bytes);
-            node_t new_node{new_data};
-            std::memcpy(new_data, old_node.tape(), node_bytes);
-
-            for (level_t level = 0; level <= old_node.level(); ++level)
-                for (misaligned_ref_gt<compressed_slot_t> neighbor : neighbors_(new_node, level))
-                    neighbor = static_cast<compressed_slot_t>(old_slot_to_new[compressed_slot_t(neighbor)]);
-
-            reordered_nodes[new_slot] = new_node;
-            if (!progress(++processed, total.value))
-                return;
+    template <typename valores_t, typename metrica_t, typename traslado_t = dummy_key_to_key_mapping_t,
+              typename ejecutor_t = dummy_executor_t, typename progreso_t = dummy_progress_t,
+              typename precarga_t = dummy_prefetch_t>
+    void compact(valores_t&& valores, metrica_t&& metrica, traslado_t&& traslado,
+                 ejecutor_t&& ejecutor = ejecutor_t{}, progreso_t&& progreso = progreso_t{},
+                 precarga_t&& precarga = precarga_t{}) noexcept {
+        std::lock_guard<std::mutex> bloqueo(mutex_taco_);
+        for (std::size_t posicion = 0; posicion < size(); ++posicion) {
+            compressed_slot_t ubicacion = static_cast<compressed_slot_t>(posicion);
+            traslado(node_at_(posicion).ckey(), ubicacion, ubicacion);
         }
-
-        for (std::size_t new_slot = 0; new_slot != slots_and_levels.size(); ++new_slot) {
-            std::size_t old_slot = slots_and_levels[new_slot].old_slot;
-            slot_transition(node_at_(old_slot).ckey(),                //
-                            static_cast<compressed_slot_t>(old_slot), //
-                            static_cast<compressed_slot_t>(new_slot));
-            if (!progress(++processed, total.value))
-                return;
-        }
-
-        nodes_ = std::move(reordered_nodes);
-        tape_allocator_ = std::move(reordered_tape);
-        entry_slot_ = old_slot_to_new[entry_slot_];
+        taco_preparado_ = false;
+        progreso(size(), size());
+        (void)valores;
+        (void)metrica;
+        (void)ejecutor;
+        (void)precarga;
     }
 
     /**
@@ -4179,9 +3919,10 @@ class index_gt {
   private:
     inline static precomputed_constants_t precompute_(index_config_t const& config) noexcept {
         precomputed_constants_t pre;
-        pre.inverse_log_connectivity = 1.0 / std::log(static_cast<double>(config.connectivity));
-        pre.neighbors_bytes = config.connectivity * sizeof(compressed_slot_t) + sizeof(neighbors_count_t);
-        pre.neighbors_base_bytes = config.connectivity_base * sizeof(compressed_slot_t) + sizeof(neighbors_count_t);
+        pre.inverse_log_connectivity = 0;
+        pre.neighbors_bytes = 0;
+        pre.neighbors_base_bytes = sizeof(neighbors_count_t);
+        (void)config;
         return pre;
     }
 
@@ -4243,597 +3984,7 @@ class index_gt {
         return level ? neighbors_non_base_(node, level) : neighbors_base_(node);
     }
 
-    struct node_lock_t {
-        nodes_mutexes_t& mutexes;
-        std::size_t slot;
-        inline ~node_lock_t() noexcept { mutexes.unlock(slot); }
-    };
 
-    inline node_lock_t node_lock_(std::size_t slot) const noexcept {
-        nodes_mutexes_.lock(slot);
-        return {nodes_mutexes_, slot};
-    }
-
-    struct optional_node_lock_t {
-        nodes_mutexes_t& mutexes;
-        std::size_t slot;
-        inline ~optional_node_lock_t() noexcept {
-            if (slot != (std::numeric_limits<std::size_t>::max)())
-                mutexes.unlock(slot);
-        }
-    };
-
-    inline optional_node_lock_t optional_node_lock_(std::size_t slot, bool condition) const noexcept {
-        if (condition) {
-            nodes_mutexes_.lock(slot);
-            return {nodes_mutexes_, slot};
-        } else {
-            return {nodes_mutexes_, (std::numeric_limits<std::size_t>::max)()};
-        }
-    }
-
-    struct node_conditional_lock_t {
-        nodes_mutexes_t& mutexes;
-        std::size_t slot;
-        inline ~node_conditional_lock_t() noexcept {
-            if (slot != (std::numeric_limits<std::size_t>::max)())
-                mutexes.unlock(slot);
-        }
-    };
-
-    inline node_conditional_lock_t node_try_conditional_lock_(std::size_t slot, bool condition,
-                                                              bool& failed_to_acquire) const noexcept {
-        if (!condition) {
-            failed_to_acquire = false;
-            return {nodes_mutexes_, (std::numeric_limits<std::size_t>::max)()};
-        }
-        failed_to_acquire = nodes_mutexes_.atomic_set(slot);
-        return {nodes_mutexes_, failed_to_acquire ? (std::numeric_limits<std::size_t>::max)() : slot};
-    }
-
-    template <typename metric_at, bool require_non_empty_ak = false>
-    candidates_view_t form_links_to_closest_( //
-        metric_at&& metric, std::size_t new_slot, level_t level, context_t& context) usearch_noexcept_m {
-
-        node_t new_node = node_at_(new_slot);
-        top_candidates_t& top = context.top_candidates;
-        usearch_assert_m(top.size() || !require_non_empty_ak, "No candidates found");
-        candidates_view_t top_view =
-            refine_(metric, config_.connectivity, top, context, context.computed_distances_in_refines);
-        usearch_assert_m(top_view.size() || !require_non_empty_ak, "This would lead to isolated nodes");
-
-        // Outgoing links from `new_slot`:
-        neighbors_ref_t new_neighbors = neighbors_(new_node, level);
-        usearch_assert_m(!new_neighbors.size(), "The newly inserted element should have blank link list");
-        for (std::size_t idx = 0; idx != top_view.size(); idx++) {
-            usearch_assert_m(!new_neighbors[idx], "Possible memory corruption");
-            usearch_assert_m(level <= node_at_(top_view[idx].slot).level(), "Linking to missing level");
-            new_neighbors.push_back(top_view[idx].slot);
-        }
-
-        return top_view;
-    }
-
-    template <typename value_at, typename metric_at>
-    void form_reverse_links_( //
-        metric_at&& metric, compressed_slot_t new_slot, candidates_view_t new_neighbors, value_at&& value,
-        level_t level, context_t& context) usearch_noexcept_m {
-
-        top_candidates_t& top_for_refine = context.top_for_refine;
-        std::size_t const connectivity_max = level ? config_.connectivity : config_.connectivity_base;
-
-        // Reverse links from the neighbors:
-        for (auto new_neighbor : new_neighbors) {
-            compressed_slot_t close_slot = new_neighbor.slot;
-            if (close_slot == new_slot)
-                continue;
-            node_lock_t close_lock = node_lock_(close_slot);
-            node_t close_node = node_at_(close_slot);
-            neighbors_ref_t close_header = neighbors_(close_node, level);
-
-            // The node may have no neighbors only in one case, when it's the first one in the index,
-            // but that is problematic to track in multi-threaded environments, where the order of insertion
-            // is not guaranteed.
-            // usearch_assert_m(close_header.size() || new_slot == 1, "Possible corruption - isolated node");
-            usearch_assert_m(close_header.size() <= connectivity_max, "Possible corruption - overflow");
-            usearch_assert_m(close_slot != new_slot, "Self-loops are impossible");
-            usearch_assert_m(level <= close_node.level(), "Linking to missing level");
-
-            // Skip to prevent duplicate entries in the neighbor list.
-            if (std::find_if(close_header.begin(), close_header.end(),
-                             [new_slot](compressed_slot_t slot) { return slot == new_slot; }) != close_header.end()) {
-                continue;
-            }
-
-            if (close_header.size() < connectivity_max) {
-                close_header.push_back(new_slot);
-                continue;
-            }
-
-            top_for_refine.clear();
-            top_for_refine.insert_reserved({context.measure(value, citerator_at(close_slot), metric), new_slot});
-            for (compressed_slot_t successor_slot : close_header)
-                top_for_refine.insert_reserved(
-                    {context.measure(citerator_at(close_slot), citerator_at(successor_slot), metric), successor_slot});
-
-            // Export the results:
-            close_header.clear();
-            candidates_view_t top_view = refine_(metric, connectivity_max, top_for_refine, context,
-                                                 context.computed_distances_in_reverse_refines, new_slot, value);
-            usearch_assert_m(top_view.size(), "This would lead to isolated nodes");
-            for (std::size_t idx = 0; idx != top_view.size(); idx++)
-                close_header.push_back(top_view[idx].slot);
-        }
-    }
-
-    level_t choose_random_level_(std::default_random_engine& level_generator) const noexcept {
-        std::uniform_real_distribution<double> distribution(0.0, 1.0);
-        double r = -std::log(distribution(level_generator)) * pre_.inverse_log_connectivity;
-        return (level_t)r;
-    }
-
-    struct candidates_range_t;
-    class candidates_iterator_t {
-        friend struct candidates_range_t;
-
-        index_gt const& index_;
-        neighbors_ref_t neighbors_;
-        visits_hash_set_t& visits_;
-        std::size_t current_;
-
-        candidates_iterator_t& skip_missing() noexcept {
-            if (!visits_.size())
-                return *this;
-            while (current_ != neighbors_.size()) {
-                compressed_slot_t neighbor_slot = neighbors_[current_];
-                if (visits_.test(neighbor_slot))
-                    current_++;
-                else
-                    break;
-            }
-            return *this;
-        }
-
-      public:
-        using element_t = compressed_slot_t;
-        using iterator_category = std::forward_iterator_tag;
-        using value_type = element_t;
-        using difference_type = std::ptrdiff_t;
-        using pointer = misaligned_ptr_gt<element_t>;
-        using reference = misaligned_ref_gt<element_t>;
-
-        value_type operator*() const noexcept { return neighbors_[current_]; }
-        candidates_iterator_t(index_gt const& index, neighbors_ref_t neighbors, visits_hash_set_t& visits,
-                              std::size_t progress) noexcept
-            : index_(index), neighbors_(neighbors), visits_(visits), current_(progress) {}
-        candidates_iterator_t operator++(int) noexcept {
-            candidates_iterator_t old(index_, neighbors_, visits_, current_);
-            ++(*this);
-            return old;
-        }
-        candidates_iterator_t& operator++() noexcept {
-            ++current_;
-            skip_missing();
-            return *this;
-        }
-        bool operator==(candidates_iterator_t const& other) noexcept { return current_ == other.current_; }
-        bool operator!=(candidates_iterator_t const& other) noexcept { return current_ != other.current_; }
-
-        vector_key_t key() const noexcept { return index_.node_at_(slot()).key(); }
-        compressed_slot_t slot() const noexcept { return neighbors_[current_]; }
-        friend inline std::size_t get_slot(candidates_iterator_t const& it) noexcept { return it.slot(); }
-        friend inline vector_key_t get_key(candidates_iterator_t const& it) noexcept { return it.key(); }
-    };
-
-    struct candidates_range_t {
-        index_gt const& index;
-        neighbors_ref_t neighbors;
-        visits_hash_set_t& visits;
-
-        candidates_iterator_t begin() const noexcept {
-            return candidates_iterator_t{index, neighbors, visits, 0}.skip_missing();
-        }
-        candidates_iterator_t end() const noexcept { return {index, neighbors, visits, neighbors.size()}; }
-    };
-
-    template <typename value_at, typename metric_at, typename prefetch_at = dummy_prefetch_t>
-    compressed_slot_t search_for_one_(                                //
-        value_at&& query, metric_at&& metric, prefetch_at&& prefetch, //
-        compressed_slot_t closest_slot, level_t begin_level, level_t end_level, context_t& context) const noexcept {
-
-        visits_hash_set_t& visits = context.visits;
-        visits.clear();
-
-        // Optional prefetching
-        if (!is_dummy<prefetch_at>())
-            prefetch(citerator_at(closest_slot), citerator_at(closest_slot) + 1);
-
-        bool const need_lock = !is_immutable();
-        distance_t closest_dist = context.measure(query, citerator_at(closest_slot), metric);
-        for (level_t level = begin_level; level > end_level; --level) {
-            bool changed;
-            do {
-                changed = false;
-                optional_node_lock_t closest_lock = optional_node_lock_(closest_slot, need_lock);
-                neighbors_ref_t closest_neighbors = neighbors_non_base_(node_at_(closest_slot), level);
-
-                // Optional prefetching
-                if (!is_dummy<prefetch_at>()) {
-                    candidates_range_t missing_candidates{*this, closest_neighbors, visits};
-                    prefetch(missing_candidates.begin(), missing_candidates.end());
-                }
-
-                // Actual traversal
-                for (compressed_slot_t candidate_slot : closest_neighbors) {
-                    distance_t candidate_dist = context.measure(query, citerator_at(candidate_slot), metric);
-                    if (candidate_dist < closest_dist) {
-                        closest_dist = candidate_dist;
-                        closest_slot = candidate_slot;
-                        changed = true;
-                    }
-                }
-
-                context.iteration_cycles++;
-            } while (changed);
-        }
-        return closest_slot;
-    }
-
-    /**
-     *  @brief  Traverses a layer of a graph, to find the best place to insert a new node.
-     *          Locks the nodes in the process, assuming other threads are updating neighbors lists.
-     *  @return `true` if procedure succeeded, `false` if run out of memory.
-     */
-    template <typename value_at, typename metric_at, typename prefetch_at = dummy_prefetch_t>
-    bool search_to_insert_(                                           //
-        value_at&& query, metric_at&& metric, prefetch_at&& prefetch, //
-        compressed_slot_t start_slot, level_t level, std::size_t top_limit, context_t& context) noexcept {
-
-        visits_hash_set_t& visits = context.visits;
-        next_candidates_t& next = context.next_candidates; // pop min, push
-        top_candidates_t& top = context.top_candidates;    // pop max, push
-
-        visits.clear();
-        next.clear();
-        top.clear();
-
-        // At the very least we are going to explore the starting node and its neighbors
-        if (!visits.reserve(config_.connectivity_base + 1u))
-            return false;
-        if (!top.reserve(top_limit))
-            return false;
-        if (!next.reserve(top_limit))
-            return false;
-
-        // Optional prefetching
-        if (!is_dummy<prefetch_at>())
-            prefetch(citerator_at(start_slot), citerator_at(start_slot) + 1);
-
-        distance_t radius = context.measure(query, citerator_at(start_slot), metric);
-        next.insert_reserved({-radius, start_slot});
-        top.insert_reserved({radius, start_slot});
-        visits.set(start_slot);
-
-        // The primary loop of the graph traversal
-        while (!next.empty()) {
-
-            candidate_t candidacy = next.top();
-            if ((-candidacy.distance) > radius && top.size() == top_limit)
-                break;
-
-            next.pop();
-            context.iteration_cycles++;
-
-            compressed_slot_t candidate_slot = candidacy.slot;
-            node_t candidate_ref = node_at_(candidate_slot);
-            node_lock_t candidate_lock = node_lock_(candidate_slot);
-            neighbors_ref_t candidate_neighbors = neighbors_(candidate_ref, level);
-
-            // Optional prefetching
-            if (!is_dummy<prefetch_at>()) {
-                candidates_range_t missing_candidates{*this, candidate_neighbors, visits};
-                prefetch(missing_candidates.begin(), missing_candidates.end());
-            }
-
-            // Assume the worst-case when reserving memory
-            if (!visits.reserve(visits.size() + candidate_neighbors.size()))
-                return false;
-
-            for (compressed_slot_t successor_slot : candidate_neighbors) {
-                if (visits.set(successor_slot))
-                    continue;
-
-                // We don't access the neighbors of the `successor_slot` node,
-                // so we don't have to lock it.
-                // node_lock_t successor_lock = node_lock_(successor_slot);
-                distance_t successor_dist = context.measure(query, citerator_at(successor_slot), metric);
-                if (top.size() < top_limit || successor_dist < radius) {
-                    // This can substantially grow our priority queue:
-                    next.insert({-successor_dist, successor_slot});
-                    // This will automatically evict poor matches:
-                    top.insert({successor_dist, successor_slot}, top_limit);
-                    radius = top.top().distance;
-                }
-            }
-        }
-        return true;
-    }
-
-    /**
-     *  @brief  Traverses a layer of a graph, to find the best neighbors list for updated node.
-     *          Locks the nodes in the process, assuming other threads are updating neighbors lists.
-     *  @return `true` if procedure succeeded, `false` if run out of memory.
-     */
-    template <typename value_at, typename metric_at, typename prefetch_at = dummy_prefetch_t>
-    bool search_to_update_(                                           //
-        value_at&& query, metric_at&& metric, prefetch_at&& prefetch, //
-        compressed_slot_t start_slot, compressed_slot_t updated_slot, level_t level, std::size_t top_limit,
-        context_t& context) noexcept {
-
-        visits_hash_set_t& visits = context.visits;
-        next_candidates_t& next = context.next_candidates; // pop min, push
-        top_candidates_t& top = context.top_candidates;    // pop max, push
-
-        visits.clear();
-        next.clear();
-        top.clear();
-
-        // At the very least we are going to explore the starting node and its neighbors
-        if (!visits.reserve(config_.connectivity_base + 1u))
-            return false;
-        if (!top.reserve(top_limit))
-            return false;
-        if (!next.reserve(top_limit))
-            return false;
-
-        // Optional prefetching
-        if (!is_dummy<prefetch_at>())
-            prefetch(citerator_at(start_slot), citerator_at(start_slot) + 1);
-
-        distance_t radius = context.measure(query, citerator_at(start_slot), metric);
-        next.insert_reserved({-radius, start_slot});
-        visits.set(start_slot);
-        if (start_slot != updated_slot)
-            top.insert_reserved({radius, start_slot});
-
-        // The primary loop of the graph traversal
-        while (!next.empty()) {
-
-            candidate_t candidacy = next.top();
-            if ((-candidacy.distance) > radius && top.size() == top_limit)
-                break;
-
-            next.pop();
-            context.iteration_cycles++;
-
-            compressed_slot_t candidate_slot = candidacy.slot;
-            node_t candidate_ref = node_at_(candidate_slot);
-
-            // The trickiest part of update-heavy workloads is mitigating dead-locks
-            // in connected nodes during traversal. A "good enough" solution would be
-            // to skip concurrent access, assuming the other "close" node is gonna add
-            // this one when forming reverse connections.
-            bool failed_to_acquire = false;
-            node_conditional_lock_t candidate_lock =
-                node_try_conditional_lock_(candidate_slot, updated_slot != candidate_slot, failed_to_acquire);
-            if (failed_to_acquire)
-                continue;
-            auto optional_node_lock = optional_node_lock_(candidate_slot, updated_slot == candidate_slot);
-            neighbors_ref_t candidate_neighbors = neighbors_(candidate_ref, level);
-
-            // Optional prefetching
-            if (!is_dummy<prefetch_at>()) {
-                candidates_range_t missing_candidates{*this, candidate_neighbors, visits};
-                prefetch(missing_candidates.begin(), missing_candidates.end());
-            }
-
-            // Assume the worst-case when reserving memory
-            if (!visits.reserve(visits.size() + candidate_neighbors.size()))
-                return false;
-
-            for (compressed_slot_t successor_slot : candidate_neighbors) {
-                if (visits.set(successor_slot))
-                    continue;
-
-                // We don't access the neighbors of the `successor_slot` node,
-                // so we don't have to lock it.
-                // node_conditional_lock_t successor_lock =
-                //     node_try_conditional_lock_(successor_slot, updated_slot != successor_slot);
-                distance_t successor_dist = context.measure(query, citerator_at(successor_slot), metric);
-                if (top.size() < top_limit || successor_dist < radius) {
-                    // This can substantially grow our priority queue:
-                    next.insert({-successor_dist, successor_slot});
-                    // This will automatically evict poor matches:
-                    if (updated_slot != successor_slot)
-                        top.insert({successor_dist, successor_slot}, top_limit);
-                    radius = top.top().distance;
-                }
-            }
-        }
-        return true;
-    }
-
-    /**
-     *  @brief  Traverses the @b base layer of a graph, to find a close match.
-     *          Doesn't lock any nodes, assuming read-only simultaneous access.
-     *  @return `true` if procedure succeeded, `false` if run out of memory.
-     */
-    template <typename value_at, typename metric_at, typename predicate_at, typename prefetch_at>
-    bool search_to_find_in_base_(                                                               //
-        value_at&& query, metric_at&& metric, predicate_at&& predicate, prefetch_at&& prefetch, //
-        compressed_slot_t start_slot, std::size_t expansion, context_t& context) const usearch_noexcept_m {
-
-        visits_hash_set_t& visits = context.visits;
-        next_candidates_t& next = context.next_candidates; // pop min, push
-        top_candidates_t& top = context.top_candidates;    // pop max, push
-        std::size_t const top_limit = expansion;
-
-        visits.clear();
-        next.clear();
-        top.clear();
-        if (!visits.reserve(config_.connectivity_base + 1u))
-            return false;
-
-        // Optional prefetching
-        if (!is_dummy<prefetch_at>())
-            prefetch(citerator_at(start_slot), citerator_at(start_slot) + 1);
-
-        distance_t radius = context.measure(query, citerator_at(start_slot), metric);
-        usearch_assert_m(next.capacity(), "The `max_heap_gt` must have been reserved in the search entry point");
-        next.insert_reserved({-radius, start_slot});
-        visits.set(start_slot);
-
-        // Don't populate the top list if the predicate is not satisfied
-        if (is_dummy<predicate_at>() || predicate(member_cref_t{node_at_(start_slot).ckey(), start_slot})) {
-            usearch_assert_m(top.capacity(),
-                             "The `sorted_buffer_gt` must have been reserved in the search entry point");
-            top.insert_reserved({radius, start_slot});
-        }
-
-        while (!next.empty()) {
-
-            candidate_t candidate = next.top();
-            if ((-candidate.distance) > radius && top.size() == top_limit)
-                break;
-
-            next.pop();
-            context.iteration_cycles++;
-
-            neighbors_ref_t candidate_neighbors = neighbors_base_(node_at_(candidate.slot));
-
-            // Optional prefetching
-            if (!is_dummy<prefetch_at>()) {
-                candidates_range_t missing_candidates{*this, candidate_neighbors, visits};
-                prefetch(missing_candidates.begin(), missing_candidates.end());
-            }
-
-            // Assume the worst-case when reserving memory
-            if (!visits.reserve(visits.size() + candidate_neighbors.size()))
-                return false;
-
-            for (compressed_slot_t successor_slot : candidate_neighbors) {
-                if (visits.set(successor_slot))
-                    continue;
-
-                distance_t successor_dist = context.measure(query, citerator_at(successor_slot), metric);
-                if (top.size() < top_limit || successor_dist < radius) {
-                    // This can substantially grow our priority queue:
-                    next.insert({-successor_dist, successor_slot});
-                    if (is_dummy<predicate_at>() ||
-                        predicate(member_cref_t{node_at_(successor_slot).ckey(), successor_slot})) {
-                        top.insert({successor_dist, successor_slot}, top_limit);
-                        radius = top.top().distance;
-                    }
-                }
-            }
-        }
-
-        return true;
-    }
-
-    /**
-     *  @brief  Iterates through all members, without actually touching the index.
-     */
-    template <typename value_at, typename metric_at, typename predicate_at>
-    void search_exact_(                                                 //
-        value_at&& query, metric_at&& metric, predicate_at&& predicate, //
-        std::size_t count, context_t& context) const noexcept {
-
-        top_candidates_t& top = context.top_candidates;
-        top.clear();
-        top.reserve(count);
-        for (std::size_t i = 0; i != size(); ++i) {
-            auto slot = static_cast<compressed_slot_t>(i);
-            if (!is_dummy<predicate_at>())
-                if (!predicate(at(slot)))
-                    continue;
-
-            distance_t distance = context.measure(query, citerator_at(slot), metric);
-            top.insert(candidate_t{distance, slot}, count);
-        }
-    }
-
-    /// @brief  Helper for `refine_()`: computes inter-neighbor distance, substituting
-    ///         @p override_value when either slot matches @p override_slot.
-    ///         The `std::nullptr_t` overload below avoids instantiating the override
-    ///         branch when no override is provided, keeping the code C++11 compatible.
-    template <typename metric_at, typename override_value_at>
-    distance_t inter_neighbor_distance_(                                   //
-        candidate_t const& candidate, candidate_t const& submitted,        //
-        compressed_slot_t override_slot, override_value_at override_value, //
-        metric_at&& metric, context_t& context) const noexcept {
-        if (candidate.slot == override_slot)
-            return context.measure(override_value, citerator_at(submitted.slot), metric);
-        else if (submitted.slot == override_slot)
-            return context.measure(override_value, citerator_at(candidate.slot), metric);
-        else
-            return context.measure(citerator_at(candidate.slot), citerator_at(submitted.slot), metric);
-    }
-
-    template <typename metric_at>
-    distance_t inter_neighbor_distance_(                            //
-        candidate_t const& candidate, candidate_t const& submitted, //
-        compressed_slot_t, std::nullptr_t,                          //
-        metric_at&& metric, context_t& context) const noexcept {
-        return context.measure(citerator_at(candidate.slot), citerator_at(submitted.slot), metric);
-    }
-
-    /**
-     *  @brief  This algorithm from the original paper implements a heuristic,
-     *          that massively reduces the number of connections a point has,
-     *          to keep only the neighbors, that are from each other.
-     *
-     *  @param[in] override_slot  Optional slot whose stored vector is stale (e.g. during update,
-     *                            where the callback has not yet committed the new vector).
-     *                            When set, inter-result distances involving this slot will use
-     *                            @p override_value instead of reading from `citerator_at()`.
-     *  @param[in] override_value The up-to-date vector for @p override_slot. Only used when
-     *                            @p override_value_at is not `std::nullptr_t`.
-     */
-    template <typename metric_at, typename override_value_at = std::nullptr_t>
-    candidates_view_t refine_(                                         //
-        metric_at&& metric,                                            //
-        std::size_t needed, top_candidates_t& top, context_t& context, //
-        std::size_t& refines_counter,                                  //
-        compressed_slot_t override_slot = ((std::numeric_limits<compressed_slot_t>::max))(),
-        override_value_at override_value = {}) const noexcept {
-
-        // Avoid expensive computation, if the set is already small
-        candidate_t* top_data = top.data();
-        std::size_t const top_count = top.size();
-        if (top_count < needed)
-            return {top_data, top_count};
-
-        // Sort before processing
-        top.sort_ascending();
-
-        std::size_t submitted_count = 1;
-        std::size_t consumed_count = 1; /// Always equal or greater than `submitted_count`.
-        while (submitted_count < needed && consumed_count < top_count) {
-            candidate_t candidate = top_data[consumed_count];
-            bool good = true;
-            std::size_t idx = 0;
-            for (; idx < submitted_count; idx++) {
-                candidate_t submitted = top_data[idx];
-                distance_t inter_result_dist = inter_neighbor_distance_( //
-                    candidate, submitted, override_slot, override_value, metric, context);
-                if (inter_result_dist < candidate.distance) {
-                    good = false;
-                    break;
-                }
-            }
-            refines_counter += idx;
-
-            if (good) {
-                top_data[submitted_count] = top_data[consumed_count];
-                submitted_count++;
-            }
-            consumed_count++;
-        }
-
-        top.shrink(submitted_count);
-        return {top_data, submitted_count};
-    }
 };
 
 struct join_result_t {

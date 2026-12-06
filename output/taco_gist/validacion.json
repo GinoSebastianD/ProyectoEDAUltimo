@@ -1,0 +1,18 @@
+{
+  "hashes_correctos": true,
+  "consultas_con_referencia_verificada_independientemente": [
+    0,
+    24,
+    49,
+    74,
+    99
+  ],
+  "recall_recalculado_desde_ids": 0.9970000000000002,
+  "ic_95_bootstrap_por_consulta_recall_50": [
+    0.9951949999999998,
+    0.9986
+  ],
+  "consultas_con_recall_50_perfecto": 89,
+  "vecinos_correctos_50": 4985,
+  "vecinos_esperados_50": 5000
+}

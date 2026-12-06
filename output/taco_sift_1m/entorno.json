@@ -1,0 +1,12 @@
+{
+  "sistema": "Windows-11-10.0.26300-SP0",
+  "procesador": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "compilador": "g++ (tdm64-1) 10.3.0",
+  "opciones": "-std=c++11 -O3 -DNDEBUG -Iinclude",
+  "sha256_codigo": {
+    "include/usearch/index.hpp": "bd0f36022cab0227a34fbf78f2c072ebe611e8df109dd6ebccbccf11a1ee141a",
+    "include/usearch/index_dense.hpp": "9b90b43a0931d7f28794e4a2316ecb807440e83bc471a60584708a4155e1a9fa",
+    "include/usearch/motor_taco.hpp": "1d6788ff608df39bd86f2dca16507da9c0354fdf066714e42dddd62f35d885d2",
+    "cpp/evaluar_sift_taco.cpp": "8bde3867998f4feb4ba9ccdcb4eb5bb3e5977c56cfc63bccf0cbe6a273381ca1"
+  }
+}

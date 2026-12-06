@@ -1,3 +1,12 @@
+if (USEARCH_COMPILAR_PRUEBA_TACO)
+    add_executable(prueba_taco prueba_taco.cpp)
+    target_link_libraries(prueba_taco PRIVATE usearch)
+    find_package(Threads REQUIRED)
+    target_link_libraries(prueba_taco PRIVATE Threads::Threads)
+    enable_testing()
+    add_test(NAME prueba_taco COMMAND prueba_taco)
+endif ()
+
 if (USEARCH_BUILD_TEST_CPP)
     add_executable(test_cpp test.cpp)
     setup_target(test_cpp)

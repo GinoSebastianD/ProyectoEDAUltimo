@@ -1,0 +1,41 @@
+{
+  "vecinos_correctos_50": 2497,
+  "vecinos_esperados_50": 2500,
+  "recall_50_por_ids": 0.9988,
+  "recall_50_por_distancia_con_empates": 1.0,
+  "coincidencias_ids_referencia_propia_y_oficial_de_2500": 2497,
+  "umbrales_k50_coinciden_con_referencia_oficial": true,
+  "distancias_de_los_2500_resultados_verificadas": true,
+  "empates_verificados": [
+    {
+      "consulta": 19,
+      "faltantes_por_desempate": [
+        13567
+      ],
+      "alternativas_a_igual_distancia": [
+        97595
+      ],
+      "distancia_l2_cuadrado": 75801
+    },
+    {
+      "consulta": 26,
+      "faltantes_por_desempate": [
+        194002
+      ],
+      "alternativas_a_igual_distancia": [
+        272818
+      ],
+      "distancia_l2_cuadrado": 64853
+    },
+    {
+      "consulta": 32,
+      "faltantes_por_desempate": [
+        197862
+      ],
+      "alternativas_a_igual_distancia": [
+        276678
+      ],
+      "distancia_l2_cuadrado": 66516
+    }
+  ]
+}

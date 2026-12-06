@@ -1,0 +1,1 @@
+{"dataset":"gist","n":100000,"d":960,"indizado_s":155.0881871,"memoria_estimada_bytes":542868160,"M":16,"ef_construccion":128,"medidas":[{"alfa":0.5,"beta":0.4,"recall_1":0.94,"recall_10":0.988,"recall_50":0.9964,"recall_50_minimo":0.96,"latencia_media_ms":42.826056,"latencia_p95_ms":77.0907,"consultas_por_segundo":23.35027069,"distancias_completas_media":33038.34}]}

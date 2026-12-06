@@ -440,6 +440,21 @@ class index_dense_gt {
       public:
         metric_proxy_t(index_dense_gt const& index) noexcept : index_(&index) {}
 
+
+        std::size_t dimensiones_taco() const noexcept {
+            return index_->metric_kind() == metric_kind_t::l2sq_k ? index_->dimensions() : 0;
+        }
+
+        void coordenadas_taco(byte_t const* datos, std::vector<double>& coordenadas) const {
+            coordenadas.resize(index_->dimensions());
+            if (!index_->casts_.to.f64(datos, coordenadas.size(), reinterpret_cast<byte_t*>(coordenadas.data())))
+                std::memcpy(coordenadas.data(), datos, coordenadas.size() * sizeof(double));
+        }
+
+        void coordenadas_taco(member_citerator_t miembro, std::vector<double>& coordenadas) const {
+            coordenadas_taco(v(miembro), coordenadas);
+        }
+
         inline distance_t operator()(byte_t const* a, member_cref_t b) const noexcept { return f(a, v(b)); }
         inline distance_t operator()(member_cref_t a, member_cref_t b) const noexcept { return f(v(a), v(b)); }
 
@@ -705,6 +720,14 @@ class index_dense_gt {
     }
 
     explicit operator bool() const { return typed_; }
+    
+    bool configurar_taco(configuracion_taco_t configuracion) { 
+        
+        return typed_->configurar_taco(configuracion); 
+    }
+    configuracion_taco_t configuracion_taco() const { return typed_->configuracion_taco(); }
+    bool entrenar_taco() const { return typed_->entrenar_taco(metric_proxy_t{*this}); }
+
     std::size_t connectivity() const { return typed_->connectivity(); }
     std::size_t size() const { return typed_->size() - free_keys_.size(); }
     std::size_t capacity() const { return typed_->capacity(); }
@@ -742,6 +765,7 @@ class index_dense_gt {
         }
         casts_ = casts_punned_t::make(metric.scalar_kind());
         metric_ = std::move(metric);
+        typed_->invalidar_taco();
         return true;
     }
 

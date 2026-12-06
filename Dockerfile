@@ -8,7 +8,7 @@ RUN apt-get update && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 RUN pip3 install --no-cache-dir --break-system-packages ucall usearch
-
+    
 WORKDIR /usearch
 COPY python/usearch/server.py server.py
 

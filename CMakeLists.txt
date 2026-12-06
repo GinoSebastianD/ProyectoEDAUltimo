@@ -29,6 +29,7 @@ option(USEARCH_USE_NUMKONG "Use NumKong hardware-accelerated metrics" OFF)
 option(USEARCH_USE_JEMALLOC "Use JeMalloc for faster memory allocations" OFF)
 
 option(USEARCH_BUILD_TEST_CPP "Compile a native unit test in C++" ${USEARCH_IS_MAIN_PROJECT})
+option(USEARCH_COMPILAR_PRUEBA_TACO "Compilar las pruebas del motor TACO" ${USEARCH_IS_MAIN_PROJECT})
 option(USEARCH_BUILD_BENCH_CPP "Compile a native benchmark in C++" ${USEARCH_IS_MAIN_PROJECT})
 option(USEARCH_BUILD_LIB_C "Compile a native library for the C 99 interface" OFF)
 option(USEARCH_BUILD_TEST_C "Compile a test for the C 99 interface" OFF)
@@ -429,7 +430,7 @@ endif ()
 # https://stackoverflow.com/questions/30250494/ctest-not-detecting-tests.
 enable_testing()
 
-if (${USEARCH_BUILD_TEST_CPP} OR ${USEARCH_BUILD_BENCH_CPP})
+if (${USEARCH_BUILD_TEST_CPP} OR ${USEARCH_BUILD_BENCH_CPP} OR ${USEARCH_COMPILAR_PRUEBA_TACO})
     add_subdirectory(cpp)
 endif ()
 

@@ -1,0 +1,13 @@
+{
+  "sistema": "Windows-11-10.0.26300-SP0",
+  "procesador": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+  "procesadores_logicos": 16,
+  "comando_compilacion": "g++ -std=c++11 -O3 -DNDEBUG -Iinclude cpp/evaluar_gist_taco.cpp -o build_example/evaluar_gist_taco.exe",
+  "codigo_sha256": {
+    "include/usearch/index.hpp": "bd0f36022cab0227a34fbf78f2c072ebe611e8df109dd6ebccbccf11a1ee141a",
+    "include/usearch/index_dense.hpp": "9b90b43a0931d7f28794e4a2316ecb807440e83bc471a60584708a4155e1a9fa",
+    "include/usearch/motor_taco.hpp": "47550eebb05f940cc5bfe093369b57f1c78bc7eaeb7baec118ab6139de1db251",
+    "cpp/evaluar_gist_taco.cpp": "858b995d0e49300808d0212febd016cb398c520d72e26bdffb12e5b5c871086e",
+    "cpp/descargar_gist.py": "b4f468242c2ce35d0e2032410e778f675ab73fbae3274c50c2a04c90a0ca9cb9"
+  }
+}
